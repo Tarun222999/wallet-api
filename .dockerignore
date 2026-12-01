@@ -1,0 +1,6 @@
+.git
+.github
+wallet.db*
+*.exe
+*.test
+.env*

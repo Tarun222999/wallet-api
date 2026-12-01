@@ -1,0 +1,245 @@
+{
+  "info": {
+    "name": "Wallet API - local review",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Start the Go server with go run . and run this collection in order. Each run creates fresh accounts. Values are integer paise."
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:8080"
+    },
+    {
+      "key": "fromAccountId",
+      "value": ""
+    },
+    {
+      "key": "toAccountId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Create sender",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{baseUrl}}/accounts"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+              "pm.collectionVariables.set(\"fromAccountId\", pm.response.json().id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Create receiver",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{baseUrl}}/accounts"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+              "pm.collectionVariables.set(\"toAccountId\", pm.response.json().id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Deposit 10000 paise",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/accounts/{{fromAccountId}}/deposits",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"amountPaise\":10000}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Sender funded\", () => pm.expect(pm.response.json().balancePaise).to.eql(10000));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Transfer 3000 paise",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/transfers",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"fromAccountId\":{{fromAccountId}},\"toAccountId\":{{toAccountId}},\"amountPaise\":3000}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Both balances updated\", () => { const result = pm.response.json(); pm.expect(result.from.balancePaise).to.eql(7000); pm.expect(result.to.balancePaise).to.eql(3000); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Read sender",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/accounts/{{fromAccountId}}/balance"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Balance is 7000 paise\", () => pm.expect(pm.response.json().balancePaise).to.eql(7000));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Read receiver",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/accounts/{{toAccountId}}/balance"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Balance is 3000 paise\", () => pm.expect(pm.response.json().balancePaise).to.eql(3000));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "7. Refuse transfer exceeding funds",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/transfers",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"fromAccountId\":{{fromAccountId}},\"toAccountId\":{{toAccountId}},\"amountPaise\":7001}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 409\", () => pm.response.to.have.status(409));",
+              "pm.test(\"Insufficient funds\", () => pm.expect(pm.response.json().error).to.eql(\"insufficient funds\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "8. Sender unchanged after refusal",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/accounts/{{fromAccountId}}/balance"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Balance is 7000 paise\", () => pm.expect(pm.response.json().balancePaise).to.eql(7000));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "9. Receiver unchanged after refusal",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/accounts/{{toAccountId}}/balance"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Balance is 3000 paise\", () => pm.expect(pm.response.json().balancePaise).to.eql(3000));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
