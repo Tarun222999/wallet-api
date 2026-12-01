@@ -31,6 +31,13 @@ func openDB(path string) (*sql.DB, error) {
 		id INTEGER PRIMARY KEY,
 		balance_paise INTEGER NOT NULL DEFAULT 0
 			CHECK (typeof(balance_paise) = 'integer' AND balance_paise >= 0)
+	);
+	CREATE TABLE IF NOT EXISTS idempotency_requests (
+		key TEXT PRIMARY KEY NOT NULL,
+		request_hash TEXT NOT NULL,
+		response_status INTEGER NOT NULL,
+		response_body BLOB NOT NULL,
+		created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`)
 	if err != nil {
 		db.Close()
@@ -100,31 +107,19 @@ func newHandler(db *sql.DB) http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "body must contain exactly one JSON object"})
 			return
 		}
-		a := account{ID: id}
-		// Check the limit and add in the same statement, preventing overflow and lost updates.
-		err = db.QueryRowContext(r.Context(), `UPDATE accounts
-			SET balance_paise = balance_paise + ?
-			WHERE id = ? AND balance_paise <= ?
-			RETURNING balance_paise`, input.AmountPaise, id, math.MaxInt64-input.AmountPaise).Scan(&a.BalancePaise)
-		if errors.Is(err, sql.ErrNoRows) {
-			var exists int
-			err = db.QueryRowContext(r.Context(), "SELECT 1 FROM accounts WHERE id = ?", id).Scan(&exists)
+		fingerprint := "deposit:" + strconv.FormatInt(id, 10) + ":" + strconv.FormatInt(input.AmountPaise, 10)
+		executeMoneyRequest(w, r, db, fingerprint, func(tx *sql.Tx) (any, error) {
+			a := account{ID: id}
+			// Guard the addition against overflow in the same SQL statement.
+			err := tx.QueryRowContext(r.Context(), `UPDATE accounts
+				SET balance_paise = balance_paise + ?
+				WHERE id = ? AND balance_paise <= ?
+				RETURNING balance_paise`, input.AmountPaise, id, math.MaxInt64-input.AmountPaise).Scan(&a.BalancePaise)
 			if errors.Is(err, sql.ErrNoRows) {
-				writeJSON(w, http.StatusNotFound, map[string]string{"error": "account not found"})
-				return
+				return nil, classifyUnchangedAccount(r.Context(), tx, id, errDepositOverflow)
 			}
-			if err != nil {
-				serverError(w, err)
-				return
-			}
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "deposit would exceed maximum balance"})
-			return
-		}
-		if err != nil {
-			serverError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, a)
+			return a, err
+		})
 	})
 	mux.HandleFunc("POST /transfers", transferHandler(db))
 	return mux

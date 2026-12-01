@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
 )
 
 type transferRequest struct {
@@ -25,6 +26,7 @@ var (
 	errAccountNotFound   = errors.New("account not found")
 	errInsufficientFunds = errors.New("insufficient funds")
 	errBalanceOverflow   = errors.New("transfer would exceed maximum balance")
+	errDepositOverflow   = errors.New("deposit would exceed maximum balance")
 )
 
 func transferHandler(db *sql.DB) http.HandlerFunc {
@@ -42,31 +44,20 @@ func transferHandler(db *sql.DB) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "body must contain exactly one JSON object"})
 			return
 		}
-		result, err := transfer(r.Context(), db, input)
-		switch {
-		case errors.Is(err, errAccountNotFound):
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
-		case errors.Is(err, errInsufficientFunds), errors.Is(err, errBalanceOverflow):
-			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
-		case err != nil:
-			serverError(w, err)
-		default:
-			writeJSON(w, http.StatusOK, result)
-		}
+		fingerprint := "transfer:" + strconv.FormatInt(input.FromAccountID, 10) + ":" +
+			strconv.FormatInt(input.ToAccountID, 10) + ":" + strconv.FormatInt(input.AmountPaise, 10)
+		executeMoneyRequest(w, r, db, fingerprint, func(tx *sql.Tx) (any, error) {
+			return transfer(r.Context(), tx, input)
+		})
 	}
 }
 
-func transfer(ctx context.Context, db *sql.DB, input transferRequest) (transferResult, error) {
+// The caller commits the balances together with the optional idempotency record.
+func transfer(ctx context.Context, tx *sql.Tx, input transferRequest) (transferResult, error) {
 	result := transferResult{From: account{ID: input.FromAccountID}, To: account{ID: input.ToAccountID}}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return result, err
-	}
-	// Every error path rolls back; after a successful commit this is a harmless no-op.
-	defer tx.Rollback()
 
 	// Debit first with a conditional UPDATE: no separate read/check/write race.
-	err = tx.QueryRowContext(ctx, `UPDATE accounts SET balance_paise = balance_paise - ?
+	err := tx.QueryRowContext(ctx, `UPDATE accounts SET balance_paise = balance_paise - ?
 		WHERE id = ? AND balance_paise >= ? RETURNING balance_paise`,
 		input.AmountPaise, input.FromAccountID, input.AmountPaise).Scan(&result.From.BalancePaise)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -82,10 +73,6 @@ func transfer(ctx context.Context, db *sql.DB, input transferRequest) (transferR
 		return result, classifyUnchangedAccount(ctx, tx, input.ToAccountID, errBalanceOverflow)
 	}
 	if err != nil {
-		return result, err
-	}
-	// All statements use tx, not db: both balances become visible together.
-	if err := tx.Commit(); err != nil {
 		return result, err
 	}
 	return result, nil
